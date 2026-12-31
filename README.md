@@ -2,22 +2,28 @@
 
 [![Tests](https://github.com/hypercube-xyz/numpy-sieve-of-eratosthenes/actions/workflows/tests.yml/badge.svg)](https://github.com/hypercube-xyz/numpy-sieve-of-eratosthenes/actions/workflows/tests.yml)
 
-*How much faster can the same algorithm run when we change how we store and process its data?*
+**Is Python really that slow?**
 
-I started with a simpler question. **Is Python really that slow?**
+I wrote a Sieve of Eratosthenes to find out. The NumPy version ran faster
+than I expected, so I took a closer look at its inner loop.
 
-While experimenting with the Sieve of Eratosthenes, I discovered almost by
-accident how fast NumPy could make it. I was still writing Python, and the
-sieve was still crossing out the same multiples. I wanted to understand why
-it ran so much faster.
+```python
+mask[prime * prime // 2 :: prime] = False
+```
 
-This is an educational project about array processing, memory representation
-and Python performance with NumPy. It follows two implementations of the
-same sieve. The [direct sieve](eratosthenes.py) marks one array covering the
-full range. The [segmented sieve](segmented.py) reuses a smaller array and
-changes the order of the writes.
+For `prime = 3` and a limit of ten million, this one assignment marks
+1,666,666 odd multiples of 3. Python specifies the starting index and
+stride. NumPy runs the loop.
 
-[Usage and tests](#usage-and-tests) · [Direct sieve](#the-direct-sieve) · [Segmented sieve](#the-segmented-sieve) · [Benchmarks](#benchmarks)
+This educational project uses two NumPy implementations to explore how
+data representation and memory locality affect the cost of that loop.
+
+- The [direct sieve](#the-direct-sieve) marks one prime's multiples at a
+  time across a single array.
+- The [segmented sieve](#the-segmented-sieve) marks the same multiples
+  one range at a time, reusing a smaller buffer.
+
+[Usage and tests](#usage-and-tests) · [Benchmarks](#benchmarks)
 
 ## The Sieve of Eratosthenes
 
@@ -39,11 +45,11 @@ multiple of `p` has a smaller prime factor. We can stop after
 `isqrt(limit)` because every composite in the range has at least one
 prime factor at or below that bound.
 
-## Why Store Even Numbers?
+## Odd-Only Representation
 
-The first pass is entirely predictable. We can keep 2 and leave all larger
-even numbers out of the array. A boolean mask records which candidates
-remain. In the direct sieve, slot 0 holds the flag for 2.
+Since 2 is the only even prime, we can skip the first pass and store
+one boolean flag per odd candidate. The direct sieve uses slot 0 for 2
+and the remaining slots for odd numbers starting at 3.
 
 | Slot | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -59,24 +65,24 @@ in the array.
 
 ## Moving the Inner Loop into NumPy
 
-At a limit of ten million, the pass for 3 writes **1,666,666 flags**.
-A Python loop describes each write separately.
+For `prime = 3`, the first composite to mark is 9, at index
+`3 * 3 // 2 = 4`. A Python loop visits every third slot from there.
 
 ```python
 for i in range(4, len(mask), 3):
     mask[i] = False
 ```
 
-The entire sequence of indices is known before the loop starts. A NumPy
-slice expresses it in one assignment.
+The equivalent NumPy slice uses the same start and stride.
 
 ```python
 mask[4::3] = False
 ```
 
-I timed just this pass on a Xeon Platinum 8370C, first changing the
-container and then changing how the same NumPy array was written.
-Each column reports the median of 12 samples in a separate process.
+I timed the pass for 3 at a limit of ten million. The first two rows
+keep the loop and change the container. The last two keep the NumPy
+array and change how the flags are written. Each column shows the
+median of 12 samples on a Xeon Platinum 8370C.
 
 | Marking multiples of 3 | Run 1 | Run 2 |
 | :--- | ---: | ---: |
@@ -84,9 +90,10 @@ Each column reports the median of 12 samples in a separate process.
 | NumPy array, indexed writes | 98.938 ms | 98.329 ms |
 | NumPy array, slice assignment | **0.658 ms** | **0.718 ms** |
 
-Switching to an array made the Python loop slower. The speedup came from
-**vectorization**. Python describes a whole progression in one operation,
-and NumPy runs the inner loop. We can inspect the slice to see how.
+In both runs, the Python loop took longer with the NumPy array than
+with the list. The speedup came from **vectorization**. With a slice,
+Python delegates all 1,666,666 writes to NumPy in one operation.
+We can inspect the slice to see how NumPy locates each flag.
 
 ```python
 import numpy as np
@@ -165,9 +172,10 @@ for name, samples in times.items():
 
 ## The Direct Sieve
 
-The [direct implementation](eratosthenes.py) applies the same indexing
-rule to every odd prime. Python selects the next prime. NumPy marks all
-its odd multiples from `p²` onward.
+The [direct implementation](eratosthenes.py) applies this indexing rule
+to each odd prime through `isqrt(limit)`. Python checks the flag for
+each candidate. For each surviving prime `p`, NumPy marks its odd
+multiples from `p²` onward.
 
 ```python
 from math import isqrt
@@ -195,19 +203,19 @@ A `bytearray` stores one byte per flag and supports stepped slices, but
 needs one replacement byte per selected position. NumPy can broadcast
 a single scalar across the slice.
 
-## When Memory Becomes the Bottleneck
+## Why Memory Locality Matters
 
-Follow the flag for **45**. The pass for 3 clears it. The pass for 5
-writes to it again. How much of the array does the sieve traverse
-between those two visits?
+The direct sieve writes to the flag for **45** twice, once for 3 and
+once for 5. At a limit of 49, only two writes separate those visits.
+The pass for 3 ends at 45. The pass for 5 marks 25, 35 and 45.
 
-At a limit of 49, the direct mask occupies 25 bytes. At a billion it
-occupies **476.84 MiB**. The pass for 3 continues across almost the
-entire mask before the pass for 5 returns to the beginning.
+Raise the limit to a billion and 45 still occupies slot 22. After
+writing to that slot, the pass for 3 now traverses almost the entire
+**476.84 MiB** mask before the pass for 5 returns to the beginning.
 
-Slice assignment reduces Python overhead, but the processor still has
-to access the data. If we finish all the work on one small region first,
-successive passes have a better chance of finding those bytes in cache.
+Processing a smaller range of candidates at a time reduces the amount
+of data touched between visits. This improves temporal locality and
+gives successive passes a better chance of reusing data still in cache.
 
 ## The Segmented Sieve
 
@@ -215,8 +223,9 @@ The [segmented implementation](segmented.py) uses the direct sieve to find
 base primes through `isqrt(limit)`. It handles 2 separately, then fills and
 reuses one boolean buffer for successive ranges of odd candidates.
 
-For the same limit of 49, let the buffer hold 12 candidates. Each cell
-shows the multiples marked by one prime in one segment.
+With `limit=49` and `segment_size=12`, the 24 odd candidates from 3 to 49
+fill two segments. Each cell shows the multiples marked by one prime
+in one segment.
 
 | Prime | First 12 odds, 3–25 | Next 12 odds, 27–49 |
 | ---: | :--- | :--- |
@@ -229,7 +238,7 @@ shows the multiples marked by one prime in one segment.
 
 **Read down the columns** for the segmented sieve. It finishes 3–25,
 counts or saves the survivors, then reuses the same 12 bytes for 27–49.
-Both visits to 45 now happen while processing the second segment.
+Only the write to 35 separates the two visits to 45 in the second segment.
 
 The extra work is finding where each slice starts. In a segment beginning
 at the odd number `low`, index `i` represents `low + 2 * i`. The expression
@@ -273,9 +282,10 @@ flowchart LR
 
 ## Same Algorithm, Different Performance
 
-For a limit of 49, both orders make 11 writes. The direct sieve uses three
-slices and the segmented sieve uses five. At a billion the difference in
-slice counts is much larger.
+At `limit=49`, both implementations make 11 writes in the main marking
+pass. The direct sieve uses three slices. With `segment_size=12`, the
+segmented sieve uses five. At a billion, even with the default 8 MiB
+buffer, the difference in slice counts is much larger.
 
 | Main marking pass through 1,000,000,000 | Direct | Segmented |
 | :--- | ---: | ---: |
@@ -289,10 +299,11 @@ starting at `p² // 2` in the direct mask. Splitting that progression into
 shorter slices preserves every write. Summed over all these primes, the
 composite marking work remains **`O(n log log n)`** in both versions.
 
-There is a cost to doing that. With `S` segments, this implementation
-performs up to `O(S · π(√n))` Python-level checks on base primes, where
-`π(x)` counts primes up to `x`. A smaller buffer reduces the working set
-but increases the number of times Python has to set up a slice.
+The segmented sieve also generates the base primes and checks which
+ones apply to each segment. With `S` segments, it performs up to
+`O(S · π(√n))` Python-level checks, where `π(x)` counts primes up to `x`.
+A smaller buffer reduces the working set but can increase the number of
+checks and slice assignments.
 
 <details>
 <summary>Verify the slice and write counts</summary>
@@ -402,14 +413,16 @@ the header and each row so redirected output shows progress.
 
 ## What I Learned
 
-I started out asking whether Python was slow. The experiment that changed
-how I thought about it was the pass for 3. The same NumPy array, holding
-the same values, took about 99 ms to mark one element at a time and less
-than a millisecond to mark with a slice.
+Marking one flag at a time in Python was slow even with a NumPy array.
+In the pass for 3, switching from indexed writes to a single slice
+cut the time from about 99 ms to less than a millisecond on the same
+array.
 
-The second surprise was that issuing more slices could make the sieve
-faster. Once NumPy handled the inner loop, the order in which I visited
-the data mattered enough to change which implementation I would use.
+The direct and segmented sieves both move that loop into NumPy.
+They mark the same multiples, yet the faster implementation depends
+on the size of the mask. On my machine, the direct sieve was faster
+at ten million. At a billion, the segmented sieve was faster despite
+the extra work of setting up each segment.
 
 I start with the direct sieve for its simplicity. For large counts, I try
 the segmented sieve and measure it on the target machine. If I need the
