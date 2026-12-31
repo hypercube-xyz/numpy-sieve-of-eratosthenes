@@ -117,6 +117,10 @@ def _parse_args() -> argparse.Namespace:
     return args
 
 
+class _CountMismatch(ValueError):
+    """Two benchmark observations for the same limit disagree."""
+
+
 def _measure(
     function: Operation, limit: int, repeats: int, expected_count: int | None = None
 ) -> tuple[float, float | None, int, int]:
@@ -132,7 +136,7 @@ def _measure(
         if expected_count is None:
             expected_count = count
         elif count != expected_count:
-            raise ValueError(
+            raise _CountMismatch(
                 f"prime count mismatch on run {execution + 1}: "
                 f"expected {expected_count}, got {count}"
             )
@@ -183,7 +187,7 @@ def main() -> int:
 
     runtime = (
         f"{platform.python_implementation()} {platform.python_version()} | "
-        f"NumPy {np.__version__} | {platform.machine()}"
+        f"NumPy {np.__version__} | {platform.machine()} | Repeats: {args.repeats}"
     )
     if "segmented" in algorithm_names:
         runtime += f" | Segment size: {args.segment_size:,} odd candidates"
@@ -191,12 +195,13 @@ def main() -> int:
     print(
         f"{'Limit':>14}  {'Algorithm':>16}  {'Operation':>9}  "
         f"{'Median time':>12}  {'IQR':>12}  "
-        f"{'Primes':>11}  {'Mask storage MiB':>16}  {'Result MiB':>10}"
+        f"{'Primes':>11}  {'Mask storage MiB':>16}  {'Result MiB':>10}",
+        flush=True,
     )
 
     failed = False
+    references: dict[int, tuple[int, str]] = {}
     for limit in args.limits:
-        count: int | None = None
         for algorithm in algorithm_names:
             if algorithm == "python":
                 label = "Python baseline"
@@ -206,19 +211,25 @@ def main() -> int:
                 label = f"NumPy {algorithm}"
             for operation in operation_names:
                 case = f"{limit:>14,}  {label:>16}  {operation:>9}"
+                reference = references.get(limit)
                 try:
                     duration, iqr, count, result_bytes = _measure(
                         implementations[algorithm][operation],
                         limit,
                         args.repeats,
-                        expected_count=count,
+                        expected_count=reference[0] if reference else None,
                     )
                 except (MemoryError, ValueError) as error:
                     message = str(error) or type(error).__name__
-                    print(f"{case}  error: {message}")
+                    if isinstance(error, _CountMismatch):
+                        source = reference[1] if reference else "run 1 of this case"
+                        message += f" (reference from {source})"
+                    print(f"{case}  error: {message}", flush=True)
                     failed = True
                     continue
 
+                if reference is None:
+                    references[limit] = count, f"{label} {operation}"
                 if limit < 2:
                     mask_bytes = 0
                 elif algorithm == "python":
@@ -231,7 +242,8 @@ def main() -> int:
                 print(
                     f"{case}  {duration:>11.6g}s  {spread:>12}  {count:>11,}  "
                     f"{mask_bytes / 1024**2:>16.2f}  "
-                    f"{result_bytes / 1024**2:>10.2f}"
+                    f"{result_bytes / 1024**2:>10.2f}",
+                    flush=True,
                 )
     return int(failed)
 

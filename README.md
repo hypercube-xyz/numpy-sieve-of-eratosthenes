@@ -176,11 +176,13 @@ start          = max(square, first_multiple)
 ```
 
 If `start` is even, adding `p` moves it to the next odd multiple. The resulting
-odd `start` is the first value marked in the segment:
+odd `start` is the first value to mark if it falls within the segment.
+Here `high` is the last odd candidate in that segment.
 
 ```python
-start_index = (start - low) // 2
-mask[start_index::p] = False
+if start <= high:
+    start_index = (start - low) // 2
+    mask[start_index::p] = False
 ```
 
 The same buffer is filled with `True` and reused for the next segment. This
@@ -286,8 +288,9 @@ than `n`.
 - The segmented marking buffer is `O(B)` and is reused. The direct sieve and
   base-prime list through `sqrt(n)` add setup memory.
 - Returning every prime requires an `int64` output of `8 · π(n)` bytes in both
-  NumPy implementations. The segmented `find` operation also retains chunks
-  before the final concatenation.
+  NumPy implementations. Segmented `find` retains one array per nonempty
+  segment before the final concatenation. Very small segments can make
+  array metadata a significant part of peak memory.
 - `count_primes()` avoids the final prime array, so segmentation has its clearest
   memory benefit for count-only workloads.
 
@@ -337,16 +340,25 @@ interquartile range (IQR) in seconds. The IQR is the 75th percentile minus the
 25th percentile, calculated with Python's inclusive quartile method. With
 `--repeats 1`, the function runs once and the IQR column shows `n/a`.
 
+The header records the repeat count. The benchmark flushes the header and
+each result or error row to standard output so you can follow progress
+through a pipe or in a redirected file while later cases run.
+
 Timing begins immediately before the function call and stops when it returns.
 Each execution includes mask allocation or reset and includes result creation
 for `find` or the final boolean count for `count`. After the timer stops, the
 benchmark checks the prime count, measures result size on the first run, and
 discards the result.
 
-For each limit, the prime counts must agree across runs, implementations, and
-operations. A mismatch prints the expected and observed counts, marks that
-case as failed, and lets the remaining cases run. The command exits with
-status `1` if any case fails.
+For each numeric limit, the first successful case supplies the reference
+count, including when the same limit appears again on the command line.
+Within that first case, repeats are compared with its first run. A mismatch
+reports both counts and the source of the reference, then the remaining
+cases continue. The command exits with status `1` if any case fails.
+
+An observed count is a consistency check. A disagreement alone cannot
+identify which implementation is wrong. The tests compare the actual
+prime values with an independent trial-division reference.
 
 `Mask storage MiB` includes the list header and pointer slots for the Python
 list. For `bytearray` and NumPy it counts only the mask buffer bytes.
@@ -361,7 +373,8 @@ treated as inconclusive and rerun rather than interpreted as a stable winner.
 
 ### Benchmark results
 
-The following commands produced the measurements below.
+The following commands produced the measurements below on the version in
+commit `5ff91bd`, before the changes to skip empty slices and chunks.
 
 ```bash
 python benchmark.py 1000000 10000000 100000000 --algorithm all --repeats 7
@@ -412,14 +425,18 @@ avoids both the chunks and the final output array.
 The suite:
 
 - compares all four implementations with an independent trial-division
-  reference for every limit from `0` through `500`
+  reference for every limit from `0` through `500` and at `131,101`
 - forces small segments to exercise many segment boundaries
 - checks buffer reuse at the default 8 MiB boundary and validates custom sizes
+- verifies that segmented output skips empty chunks and releases the mask
+  before concatenation
 - checks that counting skips construction of the full prime array
 - checks the known prime count at one million
 - verifies output shape, dtype, and Python return types
 - tests Python and NumPy integer validation
 - verifies the default benchmark, CLI options, repeat counts, median and IQR
+- checks repeated limits and confirms that each row reaches buffered output
+  before the next case starts
 - checks that inconsistent counts and memory errors produce a diagnostic and
   a non-zero exit status
 

@@ -39,7 +39,8 @@ def _segments(
             start = max(square, low + (-low % prime))
             if start % 2 == 0:
                 start += prime
-            mask[(start - low) // 2 :: prime] = False
+            if start <= high:
+                mask[(start - low) // 2 :: prime] = False
 
         yield low, mask
 
@@ -52,6 +53,8 @@ def _prime_chunks(
         yield np.array([2], dtype=np.int64)
     for low, mask in _segments(limit, segment_size):
         chunk = np.flatnonzero(mask).astype(np.int64, copy=False)
+        if not chunk.size:
+            continue
         chunk *= 2
         chunk += low
         yield chunk
