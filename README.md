@@ -91,6 +91,11 @@ values raise `TypeError`. Negative values and values beyond the platform index
 range raise `ValueError`. A valid but impractically large request may still
 raise `MemoryError`.
 
+Both functions in `segmented.py` also accept a keyword-only `segment_size`.
+It sets the maximum number of odd candidates in each segment and must be a
+positive integer within the platform index range. For example,
+`count_primes_segmented(100_000_000, segment_size=1 << 20)` uses a 1 MiB mask.
+
 ## Implementation design
 
 ### Sieve bounds
@@ -143,8 +148,8 @@ element.
 
 The direct sieve allocates one mask for the entire range. The segmented version
 first uses the direct sieve to find base primes through `sqrt(limit)`, then
-processes at most `8,388,608` odd candidates at a time. A NumPy boolean occupies
-one byte, so a full segment mask has an 8 MiB payload.
+processes at most `8,388,608` odd candidates at a time by default. A NumPy
+boolean occupies one byte, so a full default segment mask has an 8 MiB payload.
 
 For a segment beginning at the odd value `low`, mask index `i` represents:
 
@@ -209,7 +214,7 @@ flowchart LR
 
         S0["Inclusive limit"]
         S1["<b>Find base primes</b><br/><small>all primes up to √limit</small>"]
-        S2["<b>Fill and mark segment</b><br/><small>reuse one 8 MiB buffer</small>"]
+        S2["<b>Fill and mark segment</b><br/><small>reuse one buffer (8 MiB by default)</small>"]
         S3["<b>Process survivors</b><br/><small>count values or save one prime chunk</small>"]
         Q{"More<br/>segments?"}
         S4["<b>Return result</b><br/><small>sum counts or concatenate chunks</small>"]
@@ -393,8 +398,8 @@ tests the declared NumPy minimum, while the newer Python jobs install from
 ## Scope and limitations
 
 - It is not suitable for generating cryptographic primes.
-- The fixed segment size is a deliberate, reproducible choice rather than a
-  machine-specific auto-tuning rule.
+- The default segment size stays fixed for reproducibility. The fastest
+  setting depends on the machine and workload.
 - Very large valid limits can still exhaust memory, especially when returning
   all primes.
 

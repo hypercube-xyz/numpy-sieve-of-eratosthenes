@@ -43,25 +43,43 @@ class SieveTests(unittest.TestCase):
         for _, count in _IMPLEMENTATIONS:
             self.assertEqual(count(1_000_000), 78_498)
 
+    def test_count_does_not_build_the_full_prime_array(self) -> None:
+        for find, count in _IMPLEMENTATIONS:
+            with (
+                self.subTest(algorithm=count.__module__),
+                patch(f"{find.__module__}.eratosthenes", side_effect=AssertionError),
+            ):
+                self.assertEqual(count(100), 25)
+
     def test_matches_direct_sieve_across_small_segments(self) -> None:
-        with patch.object(segmented, "_SEGMENT_SIZE", 7):
-            for limit in range(501):
-                with self.subTest(limit=limit):
-                    expected = eratosthenes(limit)
-                    np.testing.assert_array_equal(
-                        segmented.eratosthenes(limit),
-                        expected,
-                        strict=True,
-                    )
-                    self.assertEqual(segmented.count_primes(limit), expected.size)
+        for limit in range(501):
+            with self.subTest(limit=limit):
+                expected = eratosthenes(limit)
+                np.testing.assert_array_equal(
+                    segmented.eratosthenes(limit, segment_size=7), expected, strict=True
+                )
+                self.assertEqual(
+                    segmented.count_primes(limit, segment_size=7), expected.size
+                )
+
+    def test_segment_size_validation(self) -> None:
+        for function in (segmented.eratosthenes, segmented.count_primes):
+            for size in (0, -1, sys.maxsize + 1):
+                with self.assertRaisesRegex(ValueError, "segment_size"):
+                    function(0, segment_size=size)
+            for invalid in (True, np.timedelta64(7, "ns")):
+                with self.assertRaisesRegex(TypeError, "segment_size"):
+                    function(30, segment_size=invalid)  # type: ignore[arg-type]
+        self.assertEqual(segmented.count_primes(30, segment_size=np.int32(1)), 10)
 
     def test_reuses_one_segment_buffer(self) -> None:
-        with patch.object(segmented, "_SEGMENT_SIZE", 7):
-            segments = segmented._segments(20)
-            _, first = next(segments)
-            _, final = next(segments)
-        self.assertEqual((first.size, final.size), (7, 2))
+        segments = segmented._segments(16_777_219)
+        low, first = next(segments)
+        self.assertEqual((low, first.nbytes), (3, 8 << 20))
+        low, final = next(segments)
+        self.assertEqual((low, final.size), (16_777_219, 1))
         self.assertTrue(np.shares_memory(first, final))
+        self.assertRaises(StopIteration, next, segments)
 
     def test_result_contract(self) -> None:
         for find, count in _IMPLEMENTATIONS:

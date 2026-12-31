@@ -7,17 +7,19 @@ __all__ = ["count_primes", "eratosthenes"]
 _MAX_LIMIT = int(np.iinfo(np.intp).max)
 
 
-def _validate_limit(limit: int | np.integer) -> int:
+def _validate_limit(
+    limit: int | np.integer, *, name: str = "limit", minimum: int = 0
+) -> int:
     if isinstance(limit, (bool, np.timedelta64)) or not isinstance(
         limit, (int, np.integer)
     ):
-        raise TypeError("limit must be an integer")
+        raise TypeError(f"{name} must be an integer")
 
     limit = int(limit)
-    if limit < 0:
-        raise ValueError("limit must be greater than or equal to 0")
+    if limit < minimum:
+        raise ValueError(f"{name} must be greater than or equal to {minimum}")
     if limit > _MAX_LIMIT:
-        raise ValueError("limit is too large for this platform")
+        raise ValueError(f"{name} is too large for this platform")
     return limit
 
 
