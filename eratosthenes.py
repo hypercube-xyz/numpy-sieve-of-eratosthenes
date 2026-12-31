@@ -8,7 +8,9 @@ _MAX_LIMIT = int(np.iinfo(np.intp).max)
 
 
 def _validate_limit(limit: int | np.integer) -> int:
-    if isinstance(limit, bool) or not isinstance(limit, (int, np.integer)):
+    if isinstance(limit, (bool, np.timedelta64)) or not isinstance(
+        limit, (int, np.integer)
+    ):
         raise TypeError("limit must be an integer")
 
     limit = int(limit)

@@ -80,11 +80,12 @@ class SieveTests(unittest.TestCase):
                     self.assertEqual(count(value), 10)
 
     def test_rejects_invalid_types(self) -> None:
+        invalid = (True, np.bool_(True), np.timedelta64(30, "ns"), 1.5, "10", None, [10])
         for find, count in _IMPLEMENTATIONS:
             for function in (find, count):
-                for value in (True, np.bool_(True), 1.5, "10", None, [10]):
+                for value in invalid:
                     with (
-                        self.subTest(function=function.__module__, value=value),
+                        self.subTest(function=function, value=value),
                         self.assertRaises(TypeError),
                     ):
                         function(value)  # type: ignore[arg-type]
