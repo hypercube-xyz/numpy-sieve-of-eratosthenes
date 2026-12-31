@@ -10,7 +10,13 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import segmented
-from benchmark import _measure, _python_count_primes, _python_eratosthenes
+from benchmark import (
+    _bytearray_count_primes,
+    _bytearray_eratosthenes,
+    _measure,
+    _python_count_primes,
+    _python_eratosthenes,
+)
 from benchmark import main as benchmark_main
 from eratosthenes import count_primes, eratosthenes
 
@@ -38,6 +44,8 @@ class SieveTests(unittest.TestCase):
                     self.assertEqual(count(limit), expected.size)
             self.assertEqual(_python_eratosthenes(limit), expected.tolist())
             self.assertEqual(_python_count_primes(limit), expected.size)
+            self.assertEqual(_bytearray_eratosthenes(limit), expected.tolist())
+            self.assertEqual(_bytearray_count_primes(limit), expected.size)
 
     def test_known_prime_count(self) -> None:
         for _, count in _IMPLEMENTATIONS:
@@ -122,12 +130,65 @@ class SieveTests(unittest.TestCase):
                     ):
                         function(value)
 
-    def test_benchmark_repeats_are_executions(self) -> None:
+    def test_benchmark_repeats_median_and_iqr(self) -> None:
         operation = Mock(return_value=7)
-        with patch("benchmark.perf_counter", side_effect=range(6)):
-            result = _measure(operation, 7, 3)
-        self.assertEqual(operation.call_count, 3)
-        self.assertEqual(result, (1, 7, 0))
+        clock = [0, 9, 10, 11, 12, 52, 53, 56]  # Durations are 9, 1, 40 and 3.
+        with patch("benchmark.perf_counter", side_effect=clock):
+            result = _measure(operation, 7, 4)
+        self.assertEqual(operation.call_count, 4)
+        self.assertEqual(result, (6, 14.25, 7, 0))
+
+    def test_benchmark_default_comparison_and_repeats(self) -> None:
+        args = ["benchmark.py", "--operation", "count", "--repeats", "3"]
+        with (
+            patch.object(sys, "argv", args),
+            patch("eratosthenes.count_primes", return_value=10) as direct_count,
+            patch.object(segmented, "count_primes", return_value=10) as segment_count,
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(benchmark_main(), 0)
+        limits = [1_000_000] * 3 + [10_000_000] * 3 + [100_000_000] * 3
+        for count in (direct_count, segment_count):
+            self.assertEqual([call.args[0] for call in count.call_args_list], limits)
+
+    def test_benchmark_reports_empty_memory_error(self) -> None:
+        args = ["benchmark.py", "30", "--operation", "count", "--algorithm", "direct"]
+        with (
+            patch.object(sys, "argv", args),
+            patch("eratosthenes.count_primes", side_effect=MemoryError),
+            redirect_stdout(StringIO()) as output,
+        ):
+            self.assertEqual(benchmark_main(), 1)
+        self.assertIn("error: MemoryError", output.getvalue())
+
+    def test_benchmark_accepts_options_between_limits(self) -> None:
+        args = ["benchmark.py", "30", "--operation", "count", "40"]
+        with patch.object(sys, "argv", args), redirect_stdout(StringIO()) as output:
+            self.assertEqual(benchmark_main(), 0)
+        rows = output.getvalue().splitlines()[2:]
+        self.assertEqual([row.split()[0] for row in rows], ["30", "30", "40", "40"])
+        self.assertTrue(all("count" in row for row in rows))
+
+    def test_benchmark_all_with_custom_segments(self) -> None:
+        args = [
+            "benchmark.py",
+            "30",
+            "--algorithm",
+            "all",
+            "--segment-size",
+            "7",
+            "--repeats",
+            "1",
+        ]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(segmented, "_segments", wraps=segmented._segments) as segments,
+            redirect_stdout(StringIO()) as output,
+        ):
+            self.assertEqual(benchmark_main(), 0)
+        self.assertEqual([call.args for call in segments.call_args_list], [(30, 7)] * 2)
+        self.assertEqual(output.getvalue().count("Python bytearray"), 2)
+        self.assertEqual(output.getvalue().count("n/a"), 8)
 
     def test_benchmark_rejects_inconsistent_repeats(self) -> None:
         for first, second in ((0, 1), ([], [2]), (np.array([]), np.array([2]))):
