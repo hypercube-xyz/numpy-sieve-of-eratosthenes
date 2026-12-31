@@ -2,10 +2,13 @@
 
 [![Tests](https://github.com/hypercube-xyz/numpy-sieve-of-eratosthenes/actions/workflows/tests.yml/badge.svg)](https://github.com/hypercube-xyz/numpy-sieve-of-eratosthenes/actions/workflows/tests.yml)
 
-**Is Python really that slow?**
+**How fast can a prime sieve run in Python?**
 
-I wrote a Sieve of Eratosthenes to find out. The NumPy version ran faster
-than I expected, so I took a closer look at its inner loop.
+I started this project out of curiosity about Python's performance.
+While experimenting with the Sieve of Eratosthenes, I was surprised by
+how fast the NumPy version ran.
+
+I wanted to understand what NumPy was doing behind this single line of code.
 
 ```python
 mask[prime * prime // 2 :: prime] = False
@@ -79,10 +82,11 @@ The equivalent NumPy slice uses the same start and stride.
 mask[4::3] = False
 ```
 
-I timed the pass for 3 at a limit of ten million. The first two rows
-keep the loop and change the container. The last two keep the NumPy
-array and change how the flags are written. Each column shows the
-median of 12 samples on a Xeon Platinum 8370C.
+The following experiment measures only the time it takes to mark the
+odd multiples of 3 at a limit of ten million. The first two rows keep
+the loop and change the container. The last two keep the NumPy array
+and change how the flags are written. Each column shows the median of
+12 samples on a Xeon Platinum 8370C.
 
 | Marking multiples of 3 | Run 1 | Run 2 |
 | :--- | ---: | ---: |
@@ -413,10 +417,10 @@ the header and each row so redirected output shows progress.
 
 ## What I Learned
 
-Marking one flag at a time in Python was slow even with a NumPy array.
-In the pass for 3, switching from indexed writes to a single slice
-cut the time from about 99 ms to less than a millisecond on the same
-array.
+What mattered most was how much work Python delegated to NumPy in each
+operation. In the Xeon experiment, marking the odd multiples of 3 took
+about 99 ms with individual assignments and less than a millisecond
+with a single slice on the same array.
 
 The direct and segmented sieves both move that loop into NumPy.
 They mark the same multiples, yet the faster implementation depends
