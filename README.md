@@ -312,8 +312,14 @@ performs one execution.
 
 Timing begins immediately before the function call and stops when it returns.
 Each execution includes mask allocation or reset and includes result creation
-for `find` or the final boolean count for `count`. Result-size calculation and
-result disposal happen after the timer stops.
+for `find` or the final boolean count for `count`. After the timer stops, the
+benchmark checks the prime count, measures result size on the first run, and
+discards the result.
+
+For each limit, the prime counts must agree across runs, implementations, and
+operations. A mismatch prints the expected and observed counts, marks that
+case as failed, and lets the remaining cases run. The command exits with
+status `1` if any case fails.
 
 `Mask storage MiB` is representation-specific: the Python estimate includes the
 list header and pointer slots, while NumPy values include only array-buffer
@@ -377,7 +383,8 @@ The suite:
 - checks the known prime count at one million
 - verifies output shape, dtype, and Python return types
 - tests Python and NumPy integer validation
-- checks exact benchmark repeat counts and non-zero status on failure
+- checks benchmark repeat counts, detects inconsistent prime counts, and
+  verifies a non-zero exit status on failure
 
 GitHub Actions runs the suite on CPython 3.12, 3.13, and 3.14. The 3.12 job
 tests the declared NumPy minimum, while the newer Python jobs install from

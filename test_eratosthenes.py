@@ -1,6 +1,8 @@
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from math import isqrt
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -9,6 +11,7 @@ import numpy as np
 
 import segmented
 from benchmark import _measure, _python_count_primes, _python_eratosthenes
+from benchmark import main as benchmark_main
 from eratosthenes import count_primes, eratosthenes
 
 _IMPLEMENTATIONS = (
@@ -80,10 +83,10 @@ class SieveTests(unittest.TestCase):
                     self.assertEqual(count(value), 10)
 
     def test_rejects_invalid_types(self) -> None:
-        invalid = (True, np.bool_(True), np.timedelta64(30, "ns"), 1.5, "10", None, [10])
+        cases = (True, np.bool_(True), np.timedelta64(30, "ns"), 1.5, "10", None, [10])
         for find, count in _IMPLEMENTATIONS:
             for function in (find, count):
-                for value in invalid:
+                for value in cases:
                     with (
                         self.subTest(function=function, value=value),
                         self.assertRaises(TypeError),
@@ -107,6 +110,28 @@ class SieveTests(unittest.TestCase):
             result = _measure(operation, 7, 3)
         self.assertEqual(operation.call_count, 3)
         self.assertEqual(result, (1, 7, 0))
+
+    def test_benchmark_rejects_inconsistent_repeats(self) -> None:
+        for first, second in ((0, 1), ([], [2]), (np.array([]), np.array([2]))):
+            with (
+                self.subTest(result_type=type(first)),
+                self.assertRaisesRegex(ValueError, "run 2.*expected 0, got 1"),
+            ):
+                _measure(Mock(side_effect=[first, second]), 2, 2)
+
+    def test_benchmark_rejects_inconsistent_cases(self) -> None:
+        for options in (["--operation", "count"], ["--algorithm", "segmented"]):
+            args = ["benchmark.py", "30", "0", "--repeats", "1", *options]
+            with (
+                self.subTest(options=options),
+                patch.object(sys, "argv", args),
+                patch.object(segmented, "count_primes", side_effect=[9, 0]) as count,
+                redirect_stdout(StringIO()) as output,
+            ):
+                self.assertEqual(benchmark_main(), 1)
+                self.assertEqual(count.call_count, 2)
+                self.assertEqual(output.getvalue().count("error:"), 1)
+                self.assertIn("expected 10, got 9", output.getvalue())
 
     def test_benchmark_fails_when_a_case_fails(self) -> None:
         completed = subprocess.run(

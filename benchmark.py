@@ -78,7 +78,9 @@ def _parse_args() -> argparse.Namespace:
     return args
 
 
-def _measure(function: Operation, limit: int, repeats: int) -> tuple[float, int, int]:
+def _measure(
+    function: Operation, limit: int, repeats: int, expected_count: int | None = None
+) -> tuple[float, int, int]:
     durations = []
     count = result_bytes = 0
 
@@ -87,14 +89,19 @@ def _measure(function: Operation, limit: int, repeats: int) -> tuple[float, int,
         result = function(limit)
         durations.append(perf_counter() - started)
 
+        count = result if isinstance(result, int) else len(result)
+        if expected_count is None:
+            expected_count = count
+        elif count != expected_count:
+            raise ValueError(
+                f"prime count mismatch on run {execution + 1}: "
+                f"expected {expected_count}, got {count}"
+            )
+
         if execution == 0:
-            if isinstance(result, int):
-                count = result
-            elif isinstance(result, np.ndarray):
-                count = result.size
+            if isinstance(result, np.ndarray):
                 result_bytes = result.nbytes
-            else:
-                count = len(result)
+            elif isinstance(result, list):
                 result_bytes = sys.getsizeof(result) + sum(map(sys.getsizeof, result))
         del result
 
@@ -139,6 +146,7 @@ def main() -> int:
 
     failed = False
     for limit in args.limits:
+        count: int | None = None
         for algorithm in algorithm_names:
             label = "Python baseline" if algorithm == "python" else f"NumPy {algorithm}"
             for operation in operation_names:
@@ -147,6 +155,7 @@ def main() -> int:
                         implementations[algorithm][operation],
                         limit,
                         args.repeats,
+                        expected_count=count,
                     )
                 except (MemoryError, ValueError) as error:
                     print(f"{limit:>14,}  {label:>15}  {operation:>9}  error: {error}")
