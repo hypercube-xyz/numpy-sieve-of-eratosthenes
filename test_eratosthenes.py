@@ -1,6 +1,8 @@
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from math import isqrt
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -8,7 +10,14 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import segmented
-from benchmark import _measure, _python_count_primes, _python_eratosthenes
+from benchmark import (
+    _bytearray_count_primes,
+    _bytearray_eratosthenes,
+    _measure,
+    _python_count_primes,
+    _python_eratosthenes,
+)
+from benchmark import main as benchmark_main
 from eratosthenes import count_primes, eratosthenes
 
 _IMPLEMENTATIONS = (
@@ -35,30 +44,50 @@ class SieveTests(unittest.TestCase):
                     self.assertEqual(count(limit), expected.size)
             self.assertEqual(_python_eratosthenes(limit), expected.tolist())
             self.assertEqual(_python_count_primes(limit), expected.size)
+            self.assertEqual(_bytearray_eratosthenes(limit), expected.tolist())
+            self.assertEqual(_bytearray_count_primes(limit), expected.size)
 
     def test_known_prime_count(self) -> None:
         for _, count in _IMPLEMENTATIONS:
             self.assertEqual(count(1_000_000), 78_498)
 
+    def test_count_does_not_build_the_full_prime_array(self) -> None:
+        for find, count in _IMPLEMENTATIONS:
+            with (
+                self.subTest(algorithm=count.__module__),
+                patch(f"{find.__module__}.eratosthenes", side_effect=AssertionError),
+            ):
+                self.assertEqual(count(100), 25)
+
     def test_matches_direct_sieve_across_small_segments(self) -> None:
-        with patch.object(segmented, "_SEGMENT_SIZE", 7):
-            for limit in range(501):
-                with self.subTest(limit=limit):
-                    expected = eratosthenes(limit)
-                    np.testing.assert_array_equal(
-                        segmented.eratosthenes(limit),
-                        expected,
-                        strict=True,
-                    )
-                    self.assertEqual(segmented.count_primes(limit), expected.size)
+        for limit in range(501):
+            with self.subTest(limit=limit):
+                expected = eratosthenes(limit)
+                np.testing.assert_array_equal(
+                    segmented.eratosthenes(limit, segment_size=7), expected, strict=True
+                )
+                self.assertEqual(
+                    segmented.count_primes(limit, segment_size=7), expected.size
+                )
+
+    def test_segment_size_validation(self) -> None:
+        for function in (segmented.eratosthenes, segmented.count_primes):
+            for size in (0, -1, sys.maxsize + 1):
+                with self.assertRaisesRegex(ValueError, "segment_size"):
+                    function(0, segment_size=size)
+            for invalid in (True, np.timedelta64(7, "ns")):
+                with self.assertRaisesRegex(TypeError, "segment_size"):
+                    function(30, segment_size=invalid)  # type: ignore[arg-type]
+        self.assertEqual(segmented.count_primes(30, segment_size=np.int32(1)), 10)
 
     def test_reuses_one_segment_buffer(self) -> None:
-        with patch.object(segmented, "_SEGMENT_SIZE", 7):
-            segments = segmented._segments(20)
-            _, first = next(segments)
-            _, final = next(segments)
-        self.assertEqual((first.size, final.size), (7, 2))
+        segments = segmented._segments(16_777_219)
+        low, first = next(segments)
+        self.assertEqual((low, first.nbytes), (3, 8 << 20))
+        low, final = next(segments)
+        self.assertEqual((low, final.size), (16_777_219, 1))
         self.assertTrue(np.shares_memory(first, final))
+        self.assertRaises(StopIteration, next, segments)
 
     def test_result_contract(self) -> None:
         for find, count in _IMPLEMENTATIONS:
@@ -80,11 +109,12 @@ class SieveTests(unittest.TestCase):
                     self.assertEqual(count(value), 10)
 
     def test_rejects_invalid_types(self) -> None:
+        cases = (True, np.bool_(True), np.timedelta64(30, "ns"), 1.5, "10", None, [10])
         for find, count in _IMPLEMENTATIONS:
             for function in (find, count):
-                for value in (True, np.bool_(True), 1.5, "10", None, [10]):
+                for value in cases:
                     with (
-                        self.subTest(function=function.__module__, value=value),
+                        self.subTest(function=function, value=value),
                         self.assertRaises(TypeError),
                     ):
                         function(value)  # type: ignore[arg-type]
@@ -100,12 +130,87 @@ class SieveTests(unittest.TestCase):
                     ):
                         function(value)
 
-    def test_benchmark_repeats_are_executions(self) -> None:
+    def test_benchmark_repeats_median_and_iqr(self) -> None:
         operation = Mock(return_value=7)
-        with patch("benchmark.perf_counter", side_effect=range(6)):
-            result = _measure(operation, 7, 3)
-        self.assertEqual(operation.call_count, 3)
-        self.assertEqual(result, (1, 7, 0))
+        clock = [0, 9, 10, 11, 12, 52, 53, 56]  # Durations are 9, 1, 40 and 3.
+        with patch("benchmark.perf_counter", side_effect=clock):
+            result = _measure(operation, 7, 4)
+        self.assertEqual(operation.call_count, 4)
+        self.assertEqual(result, (6, 14.25, 7, 0))
+
+    def test_benchmark_default_comparison_and_repeats(self) -> None:
+        args = ["benchmark.py", "--operation", "count", "--repeats", "3"]
+        with (
+            patch.object(sys, "argv", args),
+            patch("eratosthenes.count_primes", return_value=10) as direct_count,
+            patch.object(segmented, "count_primes", return_value=10) as segment_count,
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(benchmark_main(), 0)
+        limits = [1_000_000] * 3 + [10_000_000] * 3 + [100_000_000] * 3
+        for count in (direct_count, segment_count):
+            self.assertEqual([call.args[0] for call in count.call_args_list], limits)
+
+    def test_benchmark_reports_empty_memory_error(self) -> None:
+        args = ["benchmark.py", "30", "--operation", "count", "--algorithm", "direct"]
+        with (
+            patch.object(sys, "argv", args),
+            patch("eratosthenes.count_primes", side_effect=MemoryError),
+            redirect_stdout(StringIO()) as output,
+        ):
+            self.assertEqual(benchmark_main(), 1)
+        self.assertIn("error: MemoryError", output.getvalue())
+
+    def test_benchmark_accepts_options_between_limits(self) -> None:
+        args = ["benchmark.py", "30", "--operation", "count", "40"]
+        with patch.object(sys, "argv", args), redirect_stdout(StringIO()) as output:
+            self.assertEqual(benchmark_main(), 0)
+        rows = output.getvalue().splitlines()[2:]
+        self.assertEqual([row.split()[0] for row in rows], ["30", "30", "40", "40"])
+        self.assertTrue(all("count" in row for row in rows))
+
+    def test_benchmark_all_with_custom_segments(self) -> None:
+        args = [
+            "benchmark.py",
+            "30",
+            "--algorithm",
+            "all",
+            "--segment-size",
+            "7",
+            "--repeats",
+            "1",
+        ]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(segmented, "_segments", wraps=segmented._segments) as segments,
+            redirect_stdout(StringIO()) as output,
+        ):
+            self.assertEqual(benchmark_main(), 0)
+        self.assertEqual([call.args for call in segments.call_args_list], [(30, 7)] * 2)
+        self.assertEqual(output.getvalue().count("Python bytearray"), 2)
+        self.assertEqual(output.getvalue().count("n/a"), 8)
+
+    def test_benchmark_rejects_inconsistent_repeats(self) -> None:
+        for first, second in ((0, 1), ([], [2]), (np.array([]), np.array([2]))):
+            with (
+                self.subTest(result_type=type(first)),
+                self.assertRaisesRegex(ValueError, "run 2.*expected 0, got 1"),
+            ):
+                _measure(Mock(side_effect=[first, second]), 2, 2)
+
+    def test_benchmark_rejects_inconsistent_cases(self) -> None:
+        for options in (["--operation", "count"], ["--algorithm", "segmented"]):
+            args = ["benchmark.py", "30", "0", "--repeats", "1", *options]
+            with (
+                self.subTest(options=options),
+                patch.object(sys, "argv", args),
+                patch.object(segmented, "count_primes", side_effect=[9, 0]) as count,
+                redirect_stdout(StringIO()) as output,
+            ):
+                self.assertEqual(benchmark_main(), 1)
+                self.assertEqual(count.call_count, 2)
+                self.assertEqual(output.getvalue().count("error:"), 1)
+                self.assertIn("expected 10, got 9", output.getvalue())
 
     def test_benchmark_fails_when_a_case_fails(self) -> None:
         completed = subprocess.run(

@@ -2,10 +2,9 @@
 
 [![Tests](https://github.com/hypercube-xyz/numpy-sieve-of-eratosthenes/actions/workflows/tests.yml/badge.svg)](https://github.com/hypercube-xyz/numpy-sieve-of-eratosthenes/actions/workflows/tests.yml)
 
-This repository provides an educational comparison of three odd-only
-implementations of the Sieve of Eratosthenes: a Python-list baseline with
-explicit loops, a direct NumPy implementation, and a segmented NumPy
-implementation with a reusable marking buffer.
+This repository compares four odd-only implementations of the Sieve of
+Eratosthenes. Two use Python's built-in `list` and `bytearray` types. The other
+two use NumPy, with either a single mask or a reusable segment buffer.
 
 ## Quick start
 
@@ -34,12 +33,15 @@ through `30`.
 
 - **Python baseline:** makes the marking loops explicit so their cost can be
   compared with NumPy slice assignments.
+- **Python bytearray:** uses one byte per slot and marks composites with slice
+  assignment. This shows how much work can move out of the Python loop using
+  only built-in types.
 - **Direct NumPy:** the simplest NumPy implementation, with one mask for the
   whole range. It was substantially faster than the Python baseline at every
   measured limit.
-- **Segmented NumPy:** reuses an 8 MiB marking buffer. On the test machine it
-  was faster than direct NumPy at 100 million and one billion, but not
-  consistently faster at smaller limits.
+- **Segmented NumPy:** reuses an 8 MiB marking buffer by default. On the test
+  machine it was faster than direct NumPy at 100 million and one billion.
+  At smaller limits the results were mixed.
 
 Use `count_primes()` when you only need a count: it avoids constructing the
 output array and gives segmentation its clearest memory benefit. Returning
@@ -53,12 +55,11 @@ the crossover point depends on hardware and workload.
 | :--- | :--- |
 | `eratosthenes.py` | Direct, odd-only NumPy sieve; returns primes or a count |
 | `segmented.py` | Uses direct base primes, then marks one reusable segment at a time |
-| `benchmark.py` | Python-list baseline and a median execution-time CLI |
+| `benchmark.py` | List and bytearray baselines, timing and consistency checks |
 | `test_eratosthenes.py` | Reference comparisons, boundaries, contracts, and regression checks |
 
-The baseline uses the same odd-only representation as the direct NumPy sieve.
-This keeps the comparison focused on explicit Python loops versus NumPy array
-operations.
+Both Python baselines use the same odd-only index mapping as the direct NumPy
+sieve. They share the code for turning surviving indices into a list of primes.
 
 ## Requirements
 
@@ -90,6 +91,11 @@ array. Import the functions from the implementation you want to run.
 values raise `TypeError`. Negative values and values beyond the platform index
 range raise `ValueError`. A valid but impractically large request may still
 raise `MemoryError`.
+
+Both functions in `segmented.py` also accept a keyword-only `segment_size`.
+It sets the maximum number of odd candidates in each segment and must be a
+positive integer within the platform index range. For example,
+`count_primes_segmented(100_000_000, segment_size=1 << 20)` uses a 1 MiB mask.
 
 ## Implementation design
 
@@ -127,7 +133,16 @@ for index in range(p * p // 2, len(mask), p):
     mask[index] = False
 ```
 
-The direct NumPy sieve describes the same positions with one slice assignment:
+The `bytearray` baseline replaces the same positions with zero bytes. An
+extended slice needs exactly one replacement byte per position, so this
+version allocates a temporary block of zeros for each prime.
+
+```python
+start = p * p // 2
+mask[start::p] = bytearray(len(range(start, len(mask), p)))
+```
+
+The direct NumPy sieve can assign one scalar to the entire slice:
 
 ```python
 mask[p * p // 2 :: p] = False
@@ -143,8 +158,8 @@ element.
 
 The direct sieve allocates one mask for the entire range. The segmented version
 first uses the direct sieve to find base primes through `sqrt(limit)`, then
-processes at most `8,388,608` odd candidates at a time. A NumPy boolean occupies
-one byte, so a full segment mask has an 8 MiB payload.
+processes at most `8,388,608` odd candidates at a time by default. A NumPy
+boolean occupies one byte, so a full default segment mask has an 8 MiB payload.
 
 For a segment beginning at the odd value `low`, mask index `i` represents:
 
@@ -209,7 +224,7 @@ flowchart LR
 
         S0["Inclusive limit"]
         S1["<b>Find base primes</b><br/><small>all primes up to √limit</small>"]
-        S2["<b>Fill and mark segment</b><br/><small>reuse one 8 MiB buffer</small>"]
+        S2["<b>Fill and mark segment</b><br/><small>reuse one buffer (8 MiB by default)</small>"]
         S3["<b>Process survivors</b><br/><small>count values or save one prime chunk</small>"]
         Q{"More<br/>segments?"}
         S4["<b>Return result</b><br/><small>sum counts or concatenate chunks</small>"]
@@ -243,7 +258,9 @@ segmented: prime = low + 2 * index
 ```
 
 The direct sieve replaces its reserved first value with `2`. The segmented
-sieve handles `2` separately and concatenates its saved prime chunks once.
+sieve saves `2` as its first chunk. Once the chunk generator finishes, it
+releases the last view of the marking buffer before `np.concatenate()`
+allocates the output array.
 
 ## Complexity and memory
 
@@ -253,8 +270,9 @@ outweigh the work saved.
 
 A Python list stores references to shared `True` and `False` objects. On a
 64-bit CPython build, each list slot is normally an 8-byte pointer, while the
-NumPy mask stores each boolean value directly in one byte. This explains the
-approximately eightfold mask-payload difference reported by the benchmark.
+NumPy and `bytearray` masks store each flag in one byte. This explains the
+approximately eightfold difference in mask storage. The temporary zeros used
+for `bytearray` slicing add to its peak allocation.
 
 Let `n` be the inclusive limit, `B` the number of odd candidates in one
 segment, `S` the number of segments, and `π(n)` the number of primes no greater
@@ -275,22 +293,31 @@ than `n`.
 
 ## Benchmark
 
-Run the default NumPy comparison:
+The default comparison runs both NumPy implementations at 1, 10 and 100
+million. The first two limits fit in a single segment. At 100 million the
+segmented sieve fills the same buffer six times.
 
 ```bash
 python benchmark.py
 ```
 
-Choose limits, implementations, operations, and the number of executions:
+Options can appear between limits. To compare all four implementations or
+try a smaller buffer, run
 
 ```bash
-python benchmark.py 1000000 10000000 --algorithm all --repeats 7
-python benchmark.py 100000000 --algorithm segmented --operation count --repeats 7
+python benchmark.py 1000000 --algorithm all 10000000 --repeats 7
+python benchmark.py 100000000 --operation count --segment-size 1048576 --repeats 7
 ```
+
+`--segment-size` sets the number of odd candidates per segment and affects
+only segmented NumPy. Compare the second command with and without this option
+to try 1 MiB and 8 MiB on your machine. Smaller segments can fit better in
+cache, but each segment requires another pass over the relevant base primes.
 
 Algorithms:
 
 - `python`: odd-only Python-list baseline with explicit loops
+- `bytearray`: Python bytearray with slice assignment and native byte counting
 - `direct`: direct NumPy sieve
 - `segmented`: segmented NumPy sieve
 - `numpy`: both NumPy implementations; this is the default
@@ -305,17 +332,25 @@ Operations:
 ### Measurement methodology
 
 For each successful case, the benchmark executes the selected function exactly
-`repeats` times and reports the median execution time. `--repeats 1` therefore
-performs one execution.
+`repeats` times (five by default). It reports the median execution time and the
+interquartile range (IQR) in seconds. The IQR is the 75th percentile minus the
+25th percentile, calculated with Python's inclusive quartile method. With
+`--repeats 1`, the function runs once and the IQR column shows `n/a`.
 
 Timing begins immediately before the function call and stops when it returns.
 Each execution includes mask allocation or reset and includes result creation
-for `find` or the final boolean count for `count`. Result-size calculation and
-result disposal happen after the timer stops.
+for `find` or the final boolean count for `count`. After the timer stops, the
+benchmark checks the prime count, measures result size on the first run, and
+discards the result.
 
-`Mask storage MiB` is representation-specific: the Python estimate includes the
-list header and pointer slots, while NumPy values include only array-buffer
-bytes. `Result MiB` reports the NumPy array payload or an approximate Python
+For each limit, the prime counts must agree across runs, implementations, and
+operations. A mismatch prints the expected and observed counts, marks that
+case as failed, and lets the remaining cases run. The command exits with
+status `1` if any case fails.
+
+`Mask storage MiB` includes the list header and pointer slots for the Python
+list. For `bytearray` and NumPy it counts only the mask buffer bytes.
+`Result MiB` reports the NumPy array payload or an approximate Python
 list-plus-integers size. These figures are not peak resident memory: allocator
 state, object metadata, base-prime storage, and temporary arrays are not fully
 represented.
@@ -326,7 +361,7 @@ treated as inconclusive and rerun rather than interpreted as a stable winner.
 
 ### Benchmark results
 
-Benchmarks were run while no other project tasks were active:
+The following commands produced the measurements below.
 
 ```bash
 python benchmark.py 1000000 10000000 100000000 --algorithm all --repeats 7
@@ -345,17 +380,25 @@ Each duration is the median of seven executions.
 
 | Limit | Implementation | Find time | Count time | Mask storage | Find result |
 | ---: | :--- | ---: | ---: | ---: | ---: |
-| 1,000,000 | Python baseline | 0.0237029 s | 0.0135155 s | 3.81 MiB | 2.70 MiB |
-| 1,000,000 | NumPy direct | 0.00066 s | 0.0003883 s | 0.48 MiB | 0.60 MiB |
-| 1,000,000 | NumPy segmented | 0.000982 s | 0.0004132 s | 0.48 MiB | 0.60 MiB |
-| 10,000,000 | Python baseline | 0.244274 s | 0.147555 s | 38.15 MiB | 22.82 MiB |
-| 10,000,000 | NumPy direct | 0.0067137 s | 0.0045735 s | 4.77 MiB | 5.07 MiB |
-| 10,000,000 | NumPy segmented | 0.0072583 s | 0.004659 s | 4.77 MiB | 5.07 MiB |
-| 100,000,000 | Python baseline | 2.45734 s | 1.56643 s | 381.47 MiB | 197.80 MiB |
-| 100,000,000 | NumPy direct | 0.132943 s | 0.108694 s | 47.68 MiB | 43.96 MiB |
-| 100,000,000 | NumPy segmented | 0.0727138 s | 0.0428918 s | 8.00 MiB | 43.96 MiB |
-| 1,000,000,000 | NumPy direct | 2.46495 s | 2.2268 s | 476.84 MiB | 387.94 MiB |
-| 1,000,000,000 | NumPy segmented | 0.928623 s | 0.503757 s | 8.00 MiB | 387.94 MiB |
+| 1,000,000 | Python baseline | 0.0255176 s | 0.015036 s | 3.81 MiB | 2.70 MiB |
+| 1,000,000 | Python bytearray | 0.0136164 s | 0.000728 s | 0.48 MiB | 2.70 MiB |
+| 1,000,000 | NumPy direct | 0.0006264 s | 0.000311 s | 0.48 MiB | 0.60 MiB |
+| 1,000,000 | NumPy segmented | 0.0006685 s | 0.0003215 s | 0.48 MiB | 0.60 MiB |
+| 10,000,000 | Python baseline | 0.256461 s | 0.152914 s | 38.15 MiB | 23.41 MiB |
+| 10,000,000 | Python bytearray | 0.130175 s | 0.0079453 s | 4.77 MiB | 23.41 MiB |
+| 10,000,000 | NumPy direct | 0.0065939 s | 0.0042516 s | 4.77 MiB | 5.07 MiB |
+| 10,000,000 | NumPy segmented | 0.0073772 s | 0.0042057 s | 4.77 MiB | 5.07 MiB |
+| 100,000,000 | Python baseline | 2.65289 s | 1.65477 s | 381.47 MiB | 201.00 MiB |
+| 100,000,000 | Python bytearray | 1.39791 s | 0.164373 s | 47.68 MiB | 201.00 MiB |
+| 100,000,000 | NumPy direct | 0.148592 s | 0.117188 s | 47.68 MiB | 43.96 MiB |
+| 100,000,000 | NumPy segmented | 0.0757712 s | 0.0422118 s | 8.00 MiB | 43.96 MiB |
+| 1,000,000,000 | NumPy direct | 2.64526 s | 2.28048 s | 476.84 MiB | 387.94 MiB |
+| 1,000,000,000 | NumPy segmented | 0.961238 s | 0.524514 s | 8.00 MiB | 387.94 MiB |
+
+At 10 million, counting with a `bytearray` took about 8 ms, compared with
+153 ms for the list baseline. Both still build the same Python list when
+asked to return all primes. The list can reserve extra capacity as it grows,
+which is included in the reported result size.
 
 **The 8 MiB segment mask is not total RAM usage.** During segmented `find`,
 the saved chunks and the final output coexist while `np.concatenate()` copies
@@ -368,14 +411,17 @@ avoids both the chunks and the final output array.
 
 The suite:
 
-- compares all three implementations with an independent trial-division
+- compares all four implementations with an independent trial-division
   reference for every limit from `0` through `500`
 - forces small segments to exercise many segment boundaries
-- checks reuse of the segment-mask buffer
+- checks buffer reuse at the default 8 MiB boundary and validates custom sizes
+- checks that counting skips construction of the full prime array
 - checks the known prime count at one million
 - verifies output shape, dtype, and Python return types
 - tests Python and NumPy integer validation
-- checks exact benchmark repeat counts and non-zero status on failure
+- verifies the default benchmark, CLI options, repeat counts, median and IQR
+- checks that inconsistent counts and memory errors produce a diagnostic and
+  a non-zero exit status
 
 GitHub Actions runs the suite on CPython 3.12, 3.13, and 3.14. The 3.12 job
 tests the declared NumPy minimum, while the newer Python jobs install from
@@ -384,8 +430,8 @@ tests the declared NumPy minimum, while the newer Python jobs install from
 ## Scope and limitations
 
 - It is not suitable for generating cryptographic primes.
-- The fixed segment size is a deliberate, reproducible choice rather than a
-  machine-specific auto-tuning rule.
+- The default segment size stays fixed for reproducibility. The fastest
+  setting depends on the machine and workload.
 - Very large valid limits can still exhaust memory, especially when returning
   all primes.
 
