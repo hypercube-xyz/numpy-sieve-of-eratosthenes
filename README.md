@@ -243,7 +243,9 @@ segmented: prime = low + 2 * index
 ```
 
 The direct sieve replaces its reserved first value with `2`. The segmented
-sieve handles `2` separately and concatenates its saved prime chunks once.
+sieve saves `2` as its first chunk. Once the chunk generator finishes, it
+releases the last view of the marking buffer before `np.concatenate()`
+allocates the output array.
 
 ## Complexity and memory
 

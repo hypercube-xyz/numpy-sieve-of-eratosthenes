@@ -35,19 +35,23 @@ def _segments(limit: int) -> Iterator[tuple[int, np.ndarray]]:
         yield low, mask
 
 
+def _prime_chunks(limit: int) -> Iterator[np.ndarray]:
+    """Yield independent chunks so the last mask expires before concatenation."""
+    yield np.array([2], dtype=np.int64)
+    for low, mask in _segments(limit):
+        chunk = np.flatnonzero(mask).astype(np.int64, copy=False)
+        chunk *= 2
+        chunk += low
+        yield chunk
+
+
 def eratosthenes(limit: int | np.integer) -> np.ndarray:
     """Return primes up to and including limit using a segmented sieve."""
     limit = _validate_limit(limit)
     if limit < 2:
         return np.empty(0, dtype=np.int64)
 
-    chunks = [np.array([2], dtype=np.int64)]
-    for low, mask in _segments(limit):
-        chunk = np.flatnonzero(mask).astype(np.int64, copy=False)
-        chunk *= 2
-        chunk += low
-        chunks.append(chunk)
-    return np.concatenate(chunks)
+    return np.concatenate(list(_prime_chunks(limit)))
 
 
 def count_primes(limit: int | np.integer) -> int:
