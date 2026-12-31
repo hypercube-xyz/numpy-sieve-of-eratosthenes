@@ -4,7 +4,7 @@ import unittest
 import weakref
 from collections.abc import Iterator
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 from math import isqrt
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -221,6 +221,37 @@ class SieveTests(unittest.TestCase):
             self.assertEqual(benchmark_main(), 1)
         self.assertIn("error: MemoryError", output.getvalue())
 
+    def test_benchmark_flushes_header_and_each_case(self) -> None:
+        args = [
+            "benchmark.py",
+            "30",
+            "40",
+            "50",
+            "--operation=count",
+            "--algorithm=direct",
+            "--repeats=1",
+        ]
+        stream = BytesIO()
+        snapshots = []
+
+        def observe(limit: int) -> int:
+            snapshots.append(stream.getvalue())
+            if limit == 40:
+                raise MemoryError
+            return count_primes(limit)
+
+        with (
+            TextIOWrapper(stream, encoding="utf-8") as output,
+            redirect_stdout(output),
+            patch.object(sys, "argv", args),
+            patch("eratosthenes.count_primes", observe),
+        ):
+            self.assertEqual(benchmark_main(), 1)
+            snapshots.append(stream.getvalue())
+        self.assertEqual([len(s.splitlines()) for s in snapshots], [2, 3, 4, 5])
+        self.assertIn(b"Repeats: 1", snapshots[0])
+        self.assertIn(b"error: MemoryError", snapshots[2])
+
     def test_benchmark_accepts_options_between_limits(self) -> None:
         args = ["benchmark.py", "30", "--operation", "count", "40"]
         with patch.object(sys, "argv", args), redirect_stdout(StringIO()) as output:
@@ -271,6 +302,43 @@ class SieveTests(unittest.TestCase):
                 self.assertEqual(count.call_count, 2)
                 self.assertEqual(output.getvalue().count("error:"), 1)
                 self.assertIn("expected 10, got 9", output.getvalue())
+
+    def test_benchmark_names_the_reference_on_disagreement(self) -> None:
+        args = ["benchmark.py", "30", "--operation", "count", "--repeats", "1"]
+        with (
+            patch.object(sys, "argv", args),
+            patch("eratosthenes.count_primes", return_value=9),
+            redirect_stdout(StringIO()) as output,
+        ):
+            self.assertEqual(benchmark_main(), 1)
+        self.assertIn("expected 9, got 10", output.getvalue())
+        self.assertIn("reference from NumPy direct count", output.getvalue())
+
+    def test_benchmark_checks_repeated_limits(self) -> None:
+        args = [
+            "benchmark.py",
+            "30",
+            "0",
+            "30",
+            "30",
+            "--operation",
+            "count",
+            "--algorithm",
+            "segmented",
+            "--repeats",
+            "1",
+        ]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(
+                segmented, "count_primes", side_effect=[10, 0, 9, 10]
+            ) as count,
+            redirect_stdout(StringIO()) as output,
+        ):
+            self.assertEqual(benchmark_main(), 1)
+        self.assertEqual(count.call_count, 4)
+        self.assertEqual(output.getvalue().count("error:"), 1)
+        self.assertIn("expected 10, got 9", output.getvalue())
 
     def test_benchmark_fails_when_a_case_fails(self) -> None:
         completed = subprocess.run(
