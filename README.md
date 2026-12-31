@@ -176,11 +176,13 @@ start          = max(square, first_multiple)
 ```
 
 If `start` is even, adding `p` moves it to the next odd multiple. The resulting
-odd `start` is the first value marked in the segment:
+odd `start` is the first value to mark if it falls within the segment.
+Here `high` is the last odd candidate in that segment.
 
 ```python
-start_index = (start - low) // 2
-mask[start_index::p] = False
+if start <= high:
+    start_index = (start - low) // 2
+    mask[start_index::p] = False
 ```
 
 The same buffer is filled with `True` and reused for the next segment. This
@@ -286,8 +288,9 @@ than `n`.
 - The segmented marking buffer is `O(B)` and is reused. The direct sieve and
   base-prime list through `sqrt(n)` add setup memory.
 - Returning every prime requires an `int64` output of `8 · π(n)` bytes in both
-  NumPy implementations. The segmented `find` operation also retains chunks
-  before the final concatenation.
+  NumPy implementations. Segmented `find` retains one array per nonempty
+  segment before the final concatenation. Very small segments can make
+  array metadata a significant part of peak memory.
 - `count_primes()` avoids the final prime array, so segmentation has its clearest
   memory benefit for count-only workloads.
 
@@ -361,7 +364,8 @@ treated as inconclusive and rerun rather than interpreted as a stable winner.
 
 ### Benchmark results
 
-The following commands produced the measurements below.
+The following commands produced the measurements below on the version in
+commit `5ff91bd`, before the changes to skip empty slices and chunks.
 
 ```bash
 python benchmark.py 1000000 10000000 100000000 --algorithm all --repeats 7

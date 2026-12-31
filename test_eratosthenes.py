@@ -1,6 +1,8 @@
 import subprocess
 import sys
 import unittest
+import weakref
+from collections.abc import Iterator
 from contextlib import redirect_stdout
 from io import StringIO
 from math import isqrt
@@ -47,6 +49,22 @@ class SieveTests(unittest.TestCase):
             self.assertEqual(_bytearray_eratosthenes(limit), expected.tolist())
             self.assertEqual(_bytearray_count_primes(limit), expected.size)
 
+    def test_prime_values_beyond_16_bit_mask_indices(self) -> None:
+        # The prime 131101 needs a mask index greater than 65535.
+        limit = 131_101
+        values = reference_primes(limit)
+        expected = np.asarray(values, dtype=np.int64)
+        self.assertEqual(_python_eratosthenes(limit), values)
+        self.assertEqual(_bytearray_eratosthenes(limit), values)
+        for find, _ in _IMPLEMENTATIONS:
+            with self.subTest(algorithm=find.__module__):
+                np.testing.assert_array_equal(find(limit), expected, strict=True)
+        np.testing.assert_array_equal(
+            segmented.eratosthenes(limit, segment_size=1 << 16),
+            expected,
+            strict=True,
+        )
+
     def test_known_prime_count(self) -> None:
         for _, count in _IMPLEMENTATIONS:
             self.assertEqual(count(1_000_000), 78_498)
@@ -59,6 +77,44 @@ class SieveTests(unittest.TestCase):
             ):
                 self.assertEqual(count(100), 25)
 
+    def test_count_skips_final_prime_array(self) -> None:
+        with patch.object(np, "flatnonzero", side_effect=AssertionError("index array")):
+            self.assertEqual(count_primes(30), 10)
+
+        # Segmentation still needs flatnonzero to construct its base primes.
+        with (
+            patch.object(segmented, "_prime_chunks", side_effect=AssertionError),
+            patch.object(
+                np, "concatenate", side_effect=AssertionError("joined chunks")
+            ),
+        ):
+            self.assertEqual(segmented.count_primes(30, segment_size=7), 10)
+
+    def test_mask_is_released_before_concatenation(self) -> None:
+        # Observe the backing array without extending its lifetime in a mock.
+        original_segments = segmented._segments
+        original_join = np.concatenate
+        buffers: list[weakref.ReferenceType[np.ndarray]] = []
+        released: list[bool] = []
+
+        def observe(limit: int, segment_size: int) -> Iterator[tuple[int, np.ndarray]]:
+            for low, mask in original_segments(limit, segment_size):
+                backing = mask if mask.base is None else mask.base
+                buffers.append(weakref.ref(backing))
+                yield low, mask
+
+        def join(chunks: list[np.ndarray]) -> np.ndarray:
+            released.append(bool(buffers) and all(ref() is None for ref in buffers))
+            return original_join(chunks)
+
+        with (
+            patch.object(segmented, "_segments", observe),
+            patch.object(np, "concatenate", join),
+        ):
+            result = segmented.eratosthenes(61, segment_size=7)
+        self.assertEqual(released, [True])
+        np.testing.assert_array_equal(result, eratosthenes(61), strict=True)
+
     def test_matches_direct_sieve_across_small_segments(self) -> None:
         for limit in range(501):
             with self.subTest(limit=limit):
@@ -69,6 +125,13 @@ class SieveTests(unittest.TestCase):
                 self.assertEqual(
                     segmented.count_primes(limit, segment_size=7), expected.size
                 )
+
+    def test_prime_chunks_skip_empty_segments(self) -> None:
+        chunks = list(segmented._prime_chunks(25, segment_size=1))
+        self.assertTrue(all(chunk.size for chunk in chunks))
+        np.testing.assert_array_equal(
+            np.concatenate(chunks), eratosthenes(25), strict=True
+        )
 
     def test_segment_size_validation(self) -> None:
         for function in (segmented.eratosthenes, segmented.count_primes):
@@ -98,14 +161,11 @@ class SieveTests(unittest.TestCase):
             self.assertIsInstance(count(100), int)
 
     def test_accepts_numpy_integers(self) -> None:
+        expected = np.array([2, 3, 5, 7, 11, 13, 17, 19, 23, 29], dtype=np.int64)
         for find, count in _IMPLEMENTATIONS:
             for value in (np.int32(30), np.int64(30), np.uint32(30)):
                 with self.subTest(function=find.__module__, value=value):
-                    np.testing.assert_array_equal(
-                        find(value),
-                        [2, 3, 5, 7, 11, 13, 17, 19, 23, 29],
-                        strict=True,
-                    )
+                    np.testing.assert_array_equal(find(value), expected, strict=True)
                     self.assertEqual(count(value), 10)
 
     def test_rejects_invalid_types(self) -> None:
